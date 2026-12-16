@@ -32,6 +32,7 @@ pub fn fake(name: &str) -> String {
         "github" => ["gh", "p_", &body(36, MIXED)].concat(),
         "gitlab" => ["gl", "pat-", &body(20, MIXED)].concat(),
         "gitlab-deploy" => ["gl", "dt-", &body(20, MIXED)].concat(),
+        "gitlab-runner" => ["gl", "rt-", &body(20, MIXED)].concat(),
         "gitlab-trigger" => ["gl", "ptt-", &body(40, HEX)].concat(),
         "gitlab-trigger-upper" => ["gl", "ptt-", &body(40, HEX).to_uppercase()].concat(),
         "github-pat" => ["github", "_pat_", &body(82, MIXED)].concat(),
@@ -104,6 +105,26 @@ pub fn fake(name: &str) -> String {
             &body(48, MIXED),
         ]
         .concat(),
+        // How PuTTY saves a key (.ppk): its own header lines, then the public and
+        // private parts in base64, then a MAC.
+        "putty-key" => [
+            "PuTTY-User-Key-File-3: ssh-ed25519\n",
+            "Encryption: none\n",
+            "Comment: deploy@example\n",
+            "Public-Lines: 2\n",
+            "AAAAC3NzaC1lZDI1NTE5AAAAI",
+            &body(30, KEY_BODY),
+            "\n",
+            &body(8, MIXED),
+            "\n",
+            "Private-Lines: 1\n",
+            "AAAAIH",
+            &body(40, KEY_BODY),
+            "\n",
+            "Private-MAC: ",
+            &body(64, HEX),
+        ]
+        .concat(),
         // How a Google service-account JSON file stores a key: one JSON
         // string, with `\n` escapes instead of line breaks.
         "private-key-json" => [
@@ -122,6 +143,26 @@ pub fn fake(name: &str) -> String {
         "discord-webhook" => [
             "https://disc",
             "ord.com/api/webhooks/",
+            "1234567890",
+            "12345678/",
+            &body(34, MIXED),
+            "-",
+            &body(33, MIXED),
+        ]
+        .concat(),
+        "discord-webhook-ptb" => [
+            "https://ptb.disc",
+            "ord.com/api/webhooks/",
+            "1234567890",
+            "12345678/",
+            &body(34, MIXED),
+            "-",
+            &body(33, MIXED),
+        ]
+        .concat(),
+        "discord-webhook-v10" => [
+            "https://disc",
+            "ord.com/api/v10/webhooks/",
             "1234567890",
             "12345678/",
             &body(34, MIXED),
@@ -148,6 +189,11 @@ pub fn fake(name: &str) -> String {
             ["exam", "ple000exa", ".atlasv1.", &body(66, MIXED), "="].concat()
         }
         "sentry" => ["sntr", "yu_", &body(64, HEX)].concat(),
+        "vault" => ["hv", "s.", &body(100, MIXED)].concat(),
+        "vault-hyphen-end" => ["hv", "s.", &body(89, MIXED), "-"].concat(),
+        "vault-overlong" => ["hv", "s.", &body(120, MIXED), "-"].concat(),
+        "vault-short" => ["hv", "s.", &body(40, MIXED)].concat(),
+        "vault-legacy" => ["s.", &body(24, MIXED)].concat(),
         "newrelic" => ["NR", "AK-", &body(27, UPPER)].concat(),
         "newrelic-short" => ["NR", "AK-", &body(26, UPPER)].concat(),
         "supabase" => ["sb", "p_", &body(40, HEX)].concat(),
@@ -170,6 +216,23 @@ pub fn fake(name: &str) -> String {
         "heroku-no-aa" => ["HR", "KU-", &body(58, MIXED)].concat(),
         "flyio" => ["fo", "1_", &body(42, MIXED), "-"].concat(),
         "flyio-short" => ["fo", "1_", &body(41, MIXED), "-"].concat(),
+        "azure-storage" => [
+            "Account",
+            "Key=",
+            &body(64, MIXED),
+            "/",
+            &body(21, KEY_BODY),
+            "==",
+        ]
+        .concat(),
+        "azurite" => [
+            "Account",
+            "Key=",
+            "Eby8vdM02x",
+            "NOcqFlqUwJPLlmEtlCDXJ1OUz",
+            "FT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==",
+        ]
+        .concat(),
         other => panic!("no fake value named {other}"),
     }
 }

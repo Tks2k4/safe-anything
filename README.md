@@ -20,7 +20,7 @@ Every finding comes with the line, the reason and the fix.</p>
   <a href="https://github.com/erkamyaman/safe-anything"><img src="https://img.shields.io/github/stars/erkamyaman/safe-anything?style=social" alt="GitHub stars"></a>
 </p>
 
-<p align="center"><b><a href="#quick-start">Install</a></b> · <a href="https://github.com/erkamyaman/safe-anything/releases">Releases</a> · <a href="#for-ai-agents">Claude Code plugin</a> · <a href="#in-ci">GitHub Action</a> · <a href="docs/rules.md">All 112 rules</a> · <a href="docs/agent-setups.md">Agent setups</a><br>
+<p align="center"><b><a href="#quick-start">Install</a></b> · <a href="https://github.com/erkamyaman/safe-anything/releases">Releases</a> · <a href="#for-ai-agents">Claude Code plugin</a> · <a href="#in-ci">GitHub Action</a> · <a href="docs/rules.md">All 115 rules</a> · <a href="docs/agent-setups.md">Agent setups</a><br>
 Made in Türkiye 🇹🇷 by <a href="https://github.com/erkamyaman">erKam Yaman</a>, who also made <a href="https://github.com/erkamyaman/rust-anything">rust-anything</a> · <a href="https://github.com/sponsors/erkamyaman">❤️ Sponsor me</a> · Sponsored by <a href="https://coderabbit.link/er-kam">CodeRabbit</a> and <a href="https://www.atakdomain.com/">Atak Domain</a></p>
 
 <p align="center">
@@ -41,7 +41,7 @@ Made in Türkiye 🇹🇷 by <a href="https://github.com/erkamyaman">erKam Yaman
     </td>
     <td width="25%" valign="top">
       <b>Your stack</b><br>
-      Android and iOS settings, Docker, GitHub Actions, Kubernetes, Terraform, nginx, and every locked dependency against OSV.dev.
+      Android and iOS settings, Docker and Docker Compose, GitHub Actions, Kubernetes, Terraform, nginx, and every locked dependency against OSV.dev.
     </td>
     <td width="25%" valign="top">
       <b>Your agent</b><br>
@@ -49,6 +49,9 @@ Made in Türkiye 🇹🇷 by <a href="https://github.com/erkamyaman">erKam Yaman
     </td>
   </tr>
 </table>
+
+> [!IMPORTANT]
+> **No crypto token.** This project has no coin or token, and never will. Any token using its name or mine (for example on pump.fun) is not mine: I did not create it, I don't endorse it, and I take no money from it. Don't buy it.
 
 ## Quick start
 
@@ -61,8 +64,8 @@ That's it. No config, no account, no upload. It exits with 1 when something high
 found, so it works as a pre-commit or CI check as is. It exits with 2 when the scan did not finish:
 the dependency check failed (OSV.dev unreachable, blocked or timed out), a lockfile was too large
 or binary to read, or a file or folder could not be read. The report then says "the scan did not
-finish" and names why, instead of "No problems found." `--fail-on never` keeps the exit code 0 and
-still prints the reason.
+finish" and names why, instead of "No problems found." (`--json` lists the reasons in `incomplete`.)
+`--fail-on never` keeps the exit code 0 and still prints the reason.
 
 ```bash
 safe-anything . --json             # machine-readable report
@@ -132,16 +135,16 @@ reports. Review changes to it like code: an entry added to it hides that finding
 
 ## What it finds
 
-112 rules, each with a CWE id, an OWASP category and a link to the OWASP page that explains it.
+115 rules, each with a CWE id, an OWASP category and a link to the OWASP page that explains it.
 The full list is in [docs/rules.md](docs/rules.md).
 
 | | |
 | --- | --- |
-| **Code** | SQL injection, command injection, XSS (`innerHTML`, `dangerouslySetInnerHTML`, `v-html`, `echo $_GET`, `raw`), `eval` and `new Function`, path traversal, file inclusion from request input, SSRF, open redirects, unsafe deserialization (pickle, `yaml.load`, `ObjectInputStream`, `BinaryFormatter`, `unserialize`, `Marshal`), TLS checks turned off, MD5/SHA-1, DES/RC4/ECB, JWT `none`, template injection, CORS `*`, debug mode, insecure cookies, `Math.random` tokens, `GRANT ALL` and plain-text passwords in SQL files. JS/TS, Python, Go, Rust, Java, Kotlin, Scala, PHP, Ruby, C#, SQL |
-| **Secrets** | AWS (key ids and secret access keys), GitHub, GitLab, Slack, Stripe, Shopify, npm, PyPI, RubyGems, Docker Hub, OpenAI, Anthropic, Groq, Google, Hugging Face, Mailgun, SendGrid, Telegram, DigitalOcean, Heroku, Fly.io, Databricks, Perplexity, OpenRouter, Notion, Twilio, Linear, Prefect, Postman, Pulumi, HCP Terraform, Sentry, New Relic, Supabase, Grafana and Doppler keys, Google OAuth client secrets, Slack and Discord webhook URLs, private keys (also inside service-account JSON) and age keys, passwords in code, credentials in connection strings, committed `.env` files, real values in `.env.example`, a `.gitignore` that misses `.env`, secrets behind public prefixes (`NEXT_PUBLIC_`, `VITE_`, `EXPO_PUBLIC_`) that ship in the client bundle |
+| **Code** | SQL injection, command injection, XSS (`innerHTML`, `dangerouslySetInnerHTML`, `v-html`, `echo $_GET`, `raw`), `eval` and `new Function`, path traversal, file inclusion from request input, SSRF, open redirects, unsafe deserialization (pickle, `dill`, `cloudpickle`, `jsonpickle`, `yaml.load`, `ObjectInputStream`, `BinaryFormatter`, `unserialize`, `Marshal`), TLS checks turned off, MD5/SHA-1, DES/RC4/ECB, JWT `none`, template injection, CORS `*`, debug mode, insecure cookies, `Math.random` tokens, `GRANT ALL` and plain-text passwords in SQL files. JS/TS, Python, Go, Rust, Java, Kotlin, Scala, PHP, Ruby, C#, SQL |
+| **Secrets** | AWS (key ids and secret access keys), Azure Storage, GitHub, GitLab, Slack, Stripe, Shopify, npm, PyPI, RubyGems, Docker Hub, OpenAI, Anthropic, Groq, Google, Hugging Face, Mailgun, SendGrid, Telegram, DigitalOcean, Heroku, Fly.io, Databricks, Perplexity, OpenRouter, Notion, Twilio, Linear, Prefect, Postman, Pulumi, HCP Terraform, Vault, Sentry, New Relic, Supabase, Grafana and Doppler keys, Google OAuth client secrets, Slack and Discord webhook URLs, private keys (also inside service-account JSON) and age keys, passwords in code, credentials in connection strings, committed `.env` files, real values in `.env.example`, a `.gitignore` that misses `.env`, secrets behind public prefixes (`NEXT_PUBLIC_`, `VITE_`, `EXPO_PUBLIC_`) that ship in the client bundle |
 | **Agent setups** | `bypassPermissions` and `--dangerously-skip-permissions`, pre-approved `Bash`, `enableAllProjectMcpServers`, MCP servers run with unpinned `npx`/`uvx`/`docker`, MCP tokens in plain text, remote MCP over `http://`, `curl \| sh` in hooks and skills, prompt-injection text, skills that read `~/.ssh` or cloud credentials, invisible Unicode in instructions. [More](docs/agent-setups.md) |
 | **Mobile** | Android `debuggable`, `allowBackup`, cleartext traffic, exported content providers, WebView file access and JS bridges, world-readable files; iOS ATS turned off; tokens in UserDefaults, SharedPreferences, AsyncStorage or localStorage |
-| **Config** | Docker (unpinned base, root, secrets in `ENV`, `ADD <url>`), `curl \| sh` in scripts, Dockerfiles and workflow `run:` steps, GitHub Actions (`pull_request_target`, `write-all`, actions on `@main`, script injection from PR titles), privileged containers, `hostNetwork`, Terraform (open ingress, public buckets, S3 public access blocks turned off, public or unencrypted databases), nginx autoindex, TLS 1.0/1.1 |
+| **Config** | Docker (unpinned base, root, secrets in `ENV`, `ADD <url>`), `curl \| sh` in scripts, Dockerfiles and workflow `run:` steps, GitHub Actions (`pull_request_target`, `write-all`, actions on `@main`, script injection from PR titles), Docker Compose and Kubernetes (privileged containers, the container socket `/var/run/docker.sock` mounted in, the `hostNetwork`, `hostPID` and `hostIPC` host namespaces, Compose `network_mode: host`), Terraform (open ingress, public buckets, S3 public access blocks turned off, public or unencrypted databases), nginx autoindex, TLS 1.0/1.1 |
 | **Dependencies** | every locked version in `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `Cargo.lock`, `requirements*.txt`, `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock`, `go.mod`, `Gemfile.lock`, `composer.lock`, `pubspec.lock` and `Package.resolved`, checked against [OSV.dev](https://osv.dev), with the nearest fixed version |
 
 <p align="center">
@@ -171,6 +174,10 @@ Tools: `scan` (path, offline, severity, include_tests) and `list_rules`. A `scan
 answers with `isError: true` and an `incomplete` list, not an empty result. The skill is in
 [skills/safe-anything](skills/safe-anything/SKILL.md).
 
+To keep every scan offline whatever the agent asks, start the server with `safe-anything mcp --offline`
+(`claude mcp add safe-anything -- safe-anything mcp --offline`): no package list leaves the machine,
+and `scan` no longer offers the `offline` argument.
+
 ## In CI
 
 ```yaml
@@ -178,6 +185,7 @@ answers with `isError: true` and an `incomplete` list, not an empty result. The 
   with:
     fail-on: high
     # baseline: .safe-anything-baseline.json   # fail only on findings not in it
+    # include-tests: true                      # also report findings in test, spec and fixture files
 - uses: github/codeql-action/upload-sarif@v4
   if: always()
   with:
@@ -225,7 +233,7 @@ lockfile listed under Dependencies. Nothing is executed. The only network call i
 names and versions to OSV.dev ([privacy](docs/privacy.md)).
 
 It finds known patterns; it does not trace data through your program. A clean scan means none of
-these 112 problems were found, not that the code is safe. [Design notes](docs/adr).
+these 115 problems were found, not that the code is safe. [Design notes](docs/adr).
 
 ## Credits
 

@@ -22,10 +22,29 @@ pub fn is_env(name: &str) -> bool {
     name == ".env" || name.starts_with(".env.")
 }
 
+/// The root `.gitignore`, read only when it is a regular file of at most 2 MB. Like git,
+/// a symlinked one is left out, so a link to `/dev/zero` cannot hang the scan. `Err` is a
+/// file too large to read, whose rules are unknown.
+fn read_gitignore(root: &Path) -> Result<Option<String>, ()> {
+    let path = root.join(".gitignore");
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    if meta.len() > 2 * 1024 * 1024 {
+        return Err(());
+    }
+    Ok(std::fs::read_to_string(path).ok())
+}
+
 pub fn env_not_ignored(root: &Path, env_files: &[String]) -> Option<Finding> {
     let first_env = env_files.iter().filter(|p| !is_env_template(p)).min()?;
     // With no .gitignore nothing is ignored, so report at the env file itself.
-    let gitignore = std::fs::read_to_string(root.join(".gitignore")).ok();
+    let Ok(gitignore) = read_gitignore(root) else {
+        return None;
+    };
     let covered = gitignore
         .as_deref()
         .is_some_and(|src| ignores_env(root, src));
@@ -219,8 +238,17 @@ pub fn strip_env_comment(line: &str) -> &str {
     let val_start = eq + 1 + (after_eq.len() - after_eq.trim_start_matches([' ', '\t']).len());
     let rest = &line[val_start..];
     if let Some(quote @ ('"' | '\'')) = rest.chars().next() {
-        if let Some(close) = rest[1..].find(quote) {
-            return &line[..val_start + 1 + close + 1];
+        let bytes = rest.as_bytes();
+        let mut i = 1;
+        while i < bytes.len() {
+            if quote == '"' && bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == quote as u8 {
+                return &line[..val_start + i + 1];
+            }
+            i += 1;
         }
         return line;
     }
@@ -254,24 +282,42 @@ const AWS_SECRET_KEY: &str = concat!(
 );
 
 /// Whether a matched value can be a secret for the rule. `secret.aws-secret-key` has no prefix so
-/// its value and following character are checked here; `secret.dockerhub-token` and
-/// `secret.sendgrid-key` check their trailing boundary here instead of consuming a trailing
-/// character in the regex so adjacent tokens separated by `\n` both match and redact.
+/// its value and following character are checked here; `secret.dockerhub-token`,
+/// `secret.sendgrid-key` and `secret.vault-token` check their trailing boundary here instead of
+/// consuming a trailing character in the regex so adjacent tokens separated by `\n` both match and
+/// redact.
 pub fn plausible(id: &str, value: Option<&str>, after: &str) -> bool {
     match id {
         "secret.aws-secret-key" => {
             value.is_some_and(plausible_aws_secret)
                 && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || "/+=".contains(c))
         }
-        "secret.dockerhub-token" | "secret.sendgrid-key" => {
+        "secret.dockerhub-token"
+        | "secret.sendgrid-key"
+        | "secret.vault-token"
+        | "secret.heroku-key"
+        | "secret.flyio-token"
+        | "secret.telegram-bot-token" => {
             !after.starts_with(|c: char| c.is_ascii_alphanumeric() || "_-".contains(c))
+        }
+        "secret.github-token" => {
+            !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
         }
         "secret.terraform-token" => {
             !after.starts_with(|c: char| c.is_ascii_alphanumeric() || "_-=".contains(c))
         }
+        // The Java pattern ends on the secret-like part of a name; the rest of the name follows.
+        // `sessionTimeout` or `tokenCount` holds a number, not a secret.
+        "code.insecure-random" => !NOT_A_SECRET_TAIL.is_match(after),
         _ => true,
     }
 }
+
+/// The rest of a name whose secret-like part was matched, when the name ends in a word that
+/// makes it a count, size or duration. The same words as the JS/Python rule's `unless`.
+static NOT_A_SECRET_TAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\w*?(?:_(?i:count|len|length|size|timeout|delay|ttl|interval|retries|attempts|limit|index|idx|expiry|expires|lifetime|duration|seconds|secs|minutes|hours|days)|Count|Len|Length|Size|Timeout|Delay|Ttl|TTL|Interval|Retries|Attempts|Limit|Index|Idx|Expiry|Expires|Lifetime|Duration|Seconds|Secs|Minutes|Hours|Days)\b").unwrap()
+});
 
 /// Words that read as a name or a path: a first word in small letters, then words that start
 /// with a capital or after `/` or `+`, each with digits only at its end
@@ -344,7 +390,7 @@ pub static RULES: &[Rule] = &[
     secret!(
         "secret.aws-access-key",
         Critical,
-        r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+        r"(?:\\[nrt]|\b)((?:AKIA|ASIA)[0-9A-Z]{16})\b",
         "An AWS access key id is written in the file."
     ),
     Rule {
@@ -360,19 +406,19 @@ pub static RULES: &[Rule] = &[
     secret!(
         "secret.github-token",
         Critical,
-        r"\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})",
+        r"(?:\\[nrt]|\b)(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})",
         "A GitHub token is written in the file."
     ),
     secret!(
         "secret.gitlab-token",
         Critical,
-        r"\b(?:gl(?:pat|dt)-[0-9a-zA-Z_\-]{20,}(?:\.[0-9a-z]{2}\.[0-9a-z]{9})?|glptt-[0-9a-f]{40}\b)",
+        r"(?:\\[nrt]|\b)(gl(?:pat|dt|rt)-[0-9a-zA-Z_\-]{20,}(?:\.[0-9a-z]{2}\.[0-9a-z]{9})?|glptt-[0-9a-f]{40}\b)",
         "A GitLab token is written in the file."
     ),
     secret!(
         "secret.slack-token",
         High,
-        r"\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+)",
+        r"(?:\\[nrt]|\b)(xox[baprs]-[A-Za-z0-9-]{10,}|xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+)",
         "A Slack token is written in the file."
     ),
     Rule {
@@ -388,19 +434,19 @@ pub static RULES: &[Rule] = &[
     secret!(
         "secret.discord-webhook",
         High,
-        r"https://(?:discord|discordapp)\.com/api/webhooks/([0-9]{17,20}/[A-Za-z0-9_\-]{60,})",
+        r"https://(?:(?:ptb|canary)\.)?(?:discord|discordapp)\.com/api/(?:v[0-9]+/)?webhooks/([0-9]{17,20}/[A-Za-z0-9_\-]{60,})",
         "A Discord webhook URL is written in the file."
     ),
     secret!(
         "secret.stripe-live-key",
         Critical,
-        r"\b[sr]k_live_[A-Za-z0-9]{24,}",
+        r"(?:\\[nrt]|\b)([sr]k_live_[A-Za-z0-9]{24,})",
         "A live Stripe secret key is written in the file."
     ),
     secret!(
         "secret.shopify-token",
         Critical,
-        r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b",
+        r"(?:\\[nrt]|\b)(shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32})\b",
         "A Shopify access token is written in the file."
     ),
     secret!(
@@ -424,7 +470,7 @@ pub static RULES: &[Rule] = &[
     secret!(
         "secret.pypi-token",
         Critical,
-        r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}",
+        r"(?:\\[nrt]|\b)(pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,})",
         "A PyPI upload token is written in the file."
     ),
     secret!(
@@ -448,13 +494,13 @@ pub static RULES: &[Rule] = &[
     secret!(
         "secret.anthropic-key",
         Critical,
-        r"\bsk-ant-[A-Za-z0-9_\-]{32,}",
+        r"(?:\\[nrt]|\b)(sk-ant-[A-Za-z0-9_\-]{32,})",
         "An Anthropic API key is written in the file."
     ),
     secret!(
         "secret.openai-key",
         Critical,
-        r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{32,}|\bsk-[A-Za-z0-9]{48}\b",
+        r"(?:\\[nrt]|\b)(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{32,}|sk-[A-Za-z0-9]{48}\b)",
         "An OpenAI API key is written in the file."
     ),
     secret!(
@@ -478,13 +524,13 @@ pub static RULES: &[Rule] = &[
     secret!(
         "secret.google-api-key",
         High,
-        r"\bAIza[0-9A-Za-z_\-]{35}",
+        r"(?:\\[nrt]|\b)(AIza[0-9A-Za-z_\-]{35})",
         "A Google API key is written in the file."
     ),
     secret!(
         "secret.google-oauth-secret",
         High,
-        r"\bGOCSPX-[A-Za-z0-9_\-]{28}(?:[^A-Za-z0-9_\-]|\z)",
+        r"(?:\\[nrt]|\b)(GOCSPX-[A-Za-z0-9_\-]{28})(?:[^A-Za-z0-9_\-]|\z)",
         "A Google OAuth client secret is written in the file."
     ),
     secret!(
@@ -508,7 +554,7 @@ pub static RULES: &[Rule] = &[
     secret!(
         "secret.telegram-bot-token",
         High,
-        r"\b([0-9]{8,10}:[A-Za-z0-9_\-]{35})(?:[^A-Za-z0-9_\-]|\z)",
+        r"(?:\\[nrt]|\b)([0-9]{8,10}:[A-Za-z0-9_\-]{35})",
         "A Telegram bot token is written in the file."
     ),
     secret!(
@@ -520,25 +566,35 @@ pub static RULES: &[Rule] = &[
     secret!(
         "secret.heroku-key",
         Critical,
-        r"(?:\\[nrt]|\b)(HRKU-AA[0-9A-Za-z_\-]{58})(?:[^0-9A-Za-z_\-]|\z)",
+        r"(?:\\[nrt]|\b)(HRKU-AA[0-9A-Za-z_\-]{58})",
         "A Heroku API key is written in the file."
     ),
     secret!(
         "secret.flyio-token",
         Critical,
-        r"(?:\\[nrt]|\b)(fo1_[A-Za-z0-9_\-]{43})(?:[^A-Za-z0-9_\-]|\z)",
+        r"(?:\\[nrt]|\b)(fo1_[A-Za-z0-9_\-]{43})",
         "A Fly.io access token is written in the file."
     ),
     secret!(
         "secret.databricks-token",
         Critical,
-        r"\bdapi[0-9a-f]{32}(?:-\d)?\b",
+        r"(?:\\[nrt]|\b)(dapi[0-9a-f]{32}(?:-\d)?)\b",
         "A Databricks personal access token is written in the file."
     ),
+    Rule {
+        id: "secret.azure-storage-key",
+        family: Family::Secret,
+        severity: Severity::Critical,
+        files: any_text,
+        pattern: r#"\bAccountKey=([A-Za-z0-9+/]{86}==)(?:[;\s"'`]|$)"#,
+        unless: Some(r"\bAccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUz"),
+        message: "An Azure Storage account key is written in the file.",
+        fix: ROTATE,
+    },
     secret!(
         "secret.twilio-api-key",
         Critical,
-        r"\bSK[0-9a-f]{32}\b",
+        r"(?:\\[nrt]|\b)(SK[0-9a-f]{32})\b",
         "A Twilio API key is written in the file."
     ),
     secret!(
@@ -556,7 +612,7 @@ pub static RULES: &[Rule] = &[
     secret!(
         "secret.postman-api-key",
         Critical,
-        r"\bPMAK-[0-9a-fA-F]{24}-[0-9a-fA-F]{34}\b",
+        r"(?:\\[nrt]|\b)(PMAK-[0-9a-fA-F]{24}-[0-9a-fA-F]{34})\b",
         "A Postman API key is written in the file."
     ),
     secret!(
@@ -564,6 +620,12 @@ pub static RULES: &[Rule] = &[
         Critical,
         r"(?:\\[nrt]|\b)(sntryu_[0-9a-f]{64})\b",
         "A Sentry user auth token is written in the file."
+    ),
+    secret!(
+        "secret.vault-token",
+        Critical,
+        r"(?:\\[nrt]|\b)(hvs\.[A-Za-z0-9_-]{90,120})",
+        "A HashiCorp Vault service token is written in the file."
     ),
     secret!(
         "secret.newrelic-key",
@@ -586,7 +648,7 @@ pub static RULES: &[Rule] = &[
     secret!(
         "secret.doppler-token",
         Critical,
-        r"\bdp\.pt\.[A-Za-z0-9]{43}\b",
+        r"(?:\\[nrt]|\b)(dp\.pt\.[A-Za-z0-9]{43})\b",
         "A Doppler personal token is written in the file."
     ),
     secret!(
@@ -605,12 +667,15 @@ pub static RULES: &[Rule] = &[
         // A PEM file has real line breaks, maybe behind a prefix (`  `, `# `, `// `, ` * `) and
         // after header lines (`Proc-Type:`, PGP armor, a blank line). A JSON string (a Google
         // service-account key) has `\n` or `\r\n` escapes instead; there the whole body is on the
-        // line, so all of it is captured for redaction.
+        // line, so all of it is captured for redaction. A PuTTY key (.ppk) has a header line, a few
+        // `Name: value` and base64 lines, then `Private-Lines:` and the base64 of the private part.
         pattern: concat!(
-            r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|PGP|ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?-----[ \t]*(?:",
+            r"(?:-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|PGP|ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?-----[ \t]*(?:",
             r"(?:\r?\n[ \t#*/>;]*(?:[A-Za-z][A-Za-z-]*:[^\r\n]*)?){1,8}?([A-Za-z0-9+/=]{20,})",
             r#"|(?:(?:\\r)?\\n(?:[A-Za-z][A-Za-z-]*:[^\\"\r\n]*)?){1,8}?"#,
             r"((?:[A-Za-z0-9+/=]|\\/){20,}(?:(?:\\[rn])+(?:[A-Za-z0-9+/=]|\\/)+)*))",
+            r"|PuTTY-User-Key-File-[23]:[^\r\n]*(?:\r?\n[^\r\n]*){0,24}?\r?\nPrivate-Lines:[^\r\n]*\r?\n",
+            r"([A-Za-z0-9+/=]{20,}))",
         ),
         unless: None,
         message: "A private key is stored in the repository.",
@@ -650,11 +715,19 @@ pub static RULES: &[Rule] = &[
         family: Family::Secret,
         severity: Severity::High,
         files: any_text,
-        pattern: r#"\b[a-z][a-z0-9+.\-]*://[^\s:/@"'`]+:[^\s@/"'`$]{4,}@[^\s"'`]+"#,
+        pattern: concat!(
+            r#"\b[a-z][a-z0-9+.\-]*://(?:"#,
+            // `user:password@host`: the host runs on to the next space or quote.
+            r#"[^\s:/@"'`]+:[^\s@/"'`$]{4,}@[^\s"'`]+"#,
+            // `:password@host`, with no user name, as Redis writes it. The host stops before the
+            // next `://`, and the scan looks again from just after the match start, so a URL right
+            // after a placeholder (`redis://:<password>@a|redis://admin:<pw>@b`) is still seen.
+            r#"|:[^\s@/"'`$]{4,}@(?:[^\s"'`:]|:[^\s"'`/]|:/[^\s"'`/])+)"#,
+        ),
         unless: Some(
             r"(?i)localhost|127\.0\.0\.1|0\.0\.0\.0|example\.(com|org)|:password@|:pass@|:<[^>@]*>@|\$\{|\buser(?:name)?:(?:token|pass(?:word)?|secret|pat)@|:\*+@",
         ),
-        message: "A connection string carries a username and password.",
+        message: "A connection string carries a password.",
         fix: ROTATE,
     },
     Rule {
@@ -948,6 +1021,43 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_json_escaped_heroku_and_flyio_tokens_both_match_and_redact() {
+        let h1 = format!("{}{}", "HRKU-AA", "a".repeat(58));
+        let h2 = format!("{}{}", "HRKU-AA", "b".repeat(58));
+        let json_h = format!("{{\"note\":\"{h1}\\n{h2}\"}}");
+        let found_h: Vec<_> = check(&FileInfo::new("cfg.json"), &json_h, false)
+            .into_iter()
+            .filter(|f| f.rule == "secret.heroku-key")
+            .collect();
+        assert_eq!(found_h.len(), 1);
+        assert!(!found_h[0].snippet.contains(&h1));
+        assert!(!found_h[0].snippet.contains(&h2));
+
+        let f1 = format!("{}{}", "fo1_", "a".repeat(43));
+        let f2 = format!("{}{}", "fo1_", "b".repeat(43));
+        let json_f = format!("{{\"note\":\"{f1}\\n{f2}\"}}");
+        let found_f: Vec<_> = check(&FileInfo::new("cfg.json"), &json_f, false)
+            .into_iter()
+            .filter(|f| f.rule == "secret.flyio-token")
+            .collect();
+        assert_eq!(found_f.len(), 1);
+        assert!(!found_f[0].snippet.contains(&f1));
+        assert!(!found_f[0].snippet.contains(&f2));
+    }
+
+    #[test]
+    fn strip_env_comment_preserves_escaped_quotes_in_double_quoted_value() {
+        assert_eq!(
+            super::strip_env_comment(r#"DB_PASSWORD="foo\"bar123456" # prod"#),
+            r#"DB_PASSWORD="foo\"bar123456""#
+        );
+        assert_eq!(
+            super::strip_env_comment(r#"DB_PASSWORD="foo\\" # prod"#),
+            r#"DB_PASSWORD="foo\\""#
+        );
+    }
+
+    #[test]
     fn aws_secret_value_check() {
         // Built from parts, like the fixtures, so the source holds no key-shaped literal.
         let random = [concat!("Q7mZ2xK9", "pL4vR8tN3wB6"), "yH1cF5jD0s/QmZxK+a3f"].concat();
@@ -1221,6 +1331,45 @@ mod tests {
                 "a",
             ),
             (
+                "secret.stripe-live-key",
+                [
+                    "sk",
+                    "_live_",
+                    &concat!("Q7mZ2xK9", "pL4vR8tN3wB6yH1cF5jD0sG").repeat(2)[..24],
+                ]
+                .concat(),
+                ["sk", "_live_", "short123"].concat(),
+                // A Stripe key has no fixed length, so it has no too-long form to reject.
+                "",
+            ),
+            (
+                "secret.slack-token",
+                [
+                    "xo",
+                    "xb-",
+                    "123456789012-",
+                    "1234567890123-",
+                    concat!("Q7mZ2xK9", "pL4vR8tN3wB6"),
+                ]
+                .concat(),
+                ["xo", "xb-", "short"].concat(),
+                // A Slack token has no fixed length, so it has no too-long form to reject.
+                "",
+            ),
+            (
+                "secret.slack-token",
+                [
+                    "xa",
+                    "pp-1-",
+                    "A0123456789-",
+                    "1234567890123-",
+                    &"a1b2c3d4e5".repeat(3),
+                ]
+                .concat(),
+                ["xa", "pp-1-", "short"].concat(),
+                "",
+            ),
+            (
                 "secret.perplexity-key",
                 [
                     "pp",
@@ -1256,6 +1405,112 @@ mod tests {
                 ["do", "p_v1_", "0123abcd"].concat(),
                 "a",
             ),
+            (
+                "secret.aws-access-key",
+                ["AK", "IA", concat!("Q7MZ2XK9", "PL4VR8TN")].concat(),
+                ["AK", "IA", "SHORT1234"].concat(),
+                "a",
+            ),
+            (
+                "secret.github-token",
+                [
+                    "gh",
+                    "p_",
+                    &concat!("Q7mZ2xK9", "pL4vR8tN3wB6yH1cF5jD0sG").repeat(2)[..36],
+                ]
+                .concat(),
+                ["gh", "p_", "short123"].concat(),
+                "_",
+            ),
+            (
+                "secret.gitlab-token",
+                [
+                    "gl",
+                    "pat-",
+                    &concat!("Q7mZ2xK9", "pL4vR8tN3wB6").repeat(2)[..20],
+                ]
+                .concat(),
+                ["gl", "pat-", "short"].concat(),
+                // A GitLab token body has no fixed length, so it has no too-long form to reject.
+                "",
+            ),
+            (
+                "secret.shopify-token",
+                ["sh", "pat_", &"a3f91c07d5e284b6".repeat(2)].concat(),
+                ["sh", "pat_", "123"].concat(),
+                "a",
+            ),
+            (
+                "secret.pypi-token",
+                [
+                    "py",
+                    "pi-",
+                    "AgEIcHlw",
+                    "aS5vcmc",
+                    &concat!("Q7mZ2xK9", "pL4vR8tN3wB6yH1cF5jD0sG").repeat(2)[..50],
+                ]
+                .concat(),
+                ["py", "pi-", "simple"].concat(),
+                // A PyPI token body has no fixed length, so it has no too-long form to reject.
+                "",
+            ),
+            (
+                "secret.twilio-api-key",
+                ["S", "K", &"a3f91c07d5e284b6".repeat(2)].concat(),
+                ["S", "K", "0123abcd"].concat(),
+                "a",
+            ),
+            (
+                "secret.postman-api-key",
+                [
+                    "PM",
+                    "AK-",
+                    &"a3f91c07d5e284b6".repeat(2)[..24],
+                    "-",
+                    &"a3f91c07d5e284b6".repeat(3)[..34],
+                ]
+                .concat(),
+                ["PM", "AK-", "0123abcd"].concat(),
+                "a",
+            ),
+            (
+                "secret.doppler-token",
+                [
+                    "dp",
+                    ".pt.",
+                    &concat!("Q7mZ2xK9", "pL4vR8tN3wB6yH1cF5jD0sG").repeat(2)[..43],
+                ]
+                .concat(),
+                ["dp", ".pt.", "short123"].concat(),
+                "a",
+            ),
+            (
+                "secret.databricks-token",
+                ["da", "pi", &"a3f91c07d5e284b6".repeat(2)].concat(),
+                ["da", "pi", "123"].concat(),
+                "a",
+            ),
+            (
+                "secret.telegram-bot-token",
+                [
+                    "1234567890:",
+                    &concat!("Q7mZ2xK9", "pL4vR8tN3wB6yH1cF5jD0sG").repeat(2)[..35],
+                ]
+                .concat(),
+                ["1234567890:", "short"].concat(),
+                "a",
+            ),
+            (
+                "secret.openai-key",
+                [
+                    "sk",
+                    "-",
+                    &concat!("Q7mZ2xK9", "pL4vR8tN3wB6yH1cF5jD0sG").repeat(2)[..48],
+                ]
+                .concat(),
+                ["sk", "-", "short123"].concat(),
+                "a",
+            ),
         ];
 
         for (rule, token, short, extra) in cases {
@@ -1280,11 +1535,14 @@ mod tests {
                     found[0].snippet
                 );
             }
-            for src in [
+            let mut quiet = vec![
                 format!(r#"{{"note":"line\n{short}"}}"#),
                 format!(r#"{{"note":"my{token}"}}"#),
-                format!(r#"{{"note":"line\n{token}{extra}"}}"#),
-            ] {
+            ];
+            if !extra.is_empty() {
+                quiet.push(format!(r#"{{"note":"line\n{token}{extra}"}}"#));
+            }
+            for src in quiet {
                 assert!(hits(&src).is_empty(), "{rule} false positive on {src}");
             }
             // Two adjacent tokens separated by an escaped newline must both be found and redacted
@@ -1315,5 +1573,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn vault_token_masks_both_tokens_on_a_line() {
+        let body = "Q7mZ2xK9pL4vR8tN3wB6yH1cF5jD0sG";
+        let token = ["hv", "s.", &body.repeat(4)[..100]].concat();
+        let hyphen_end = ["hv", "s.", &body.repeat(3)[..89], "-"].concat();
+        let overlong = ["hv", "s.", &body.repeat(4)[..120], "-"].concat();
+        let hits = |src: &str| -> Vec<_> {
+            check(&FileInfo::new("cfg.json"), src, false)
+                .into_iter()
+                .filter(|f| f.rule == "secret.vault-token")
+                .collect()
+        };
+        // The scan test compares sets of `path:line rule`, so two findings on one line collapse
+        // into one entry there and a missed second token would not fail it. The engine reports one
+        // finding per line and records every match on it for masking, so what distinguishes "both
+        // were matched" from "only the first was" is the snippet: a missed token has no snippet
+        // and would show through in full.
+        for sep in [r"\n", r"\r", r"\t", r"\"] {
+            let pair = format!(r#"{{"note":"{token}{sep}{hyphen_end}"}}"#);
+            let found = hits(&pair);
+            assert_eq!(found.len(), 1, "expected a finding in {pair} => {found:#?}");
+            let snippet = &found[0].snippet;
+            assert!(
+                !snippet.contains(&token) && !snippet.contains(&hyphen_end),
+                "leaked a token in snippet: {snippet}"
+            );
+            assert_eq!(
+                snippet.matches("hvs.****").count(),
+                2,
+                "both tokens must be masked in {pair}: {snippet}"
+            );
+        }
+        // A value of 120 token characters followed by `-` is a longer value, not a token.
+        let over = format!(r#"{{"note":"{overlong}"}}"#);
+        assert!(hits(&over).is_empty(), "false positive on {over}");
+        // 89 characters is below the lower bound.
+        let short = ["hv", "s.", &body.repeat(3)[..89]].concat();
+        let under = format!(r#"{{"note":"{short}"}}"#);
+        assert!(hits(&under).is_empty(), "false positive on {under}");
     }
 }

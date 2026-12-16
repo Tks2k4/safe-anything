@@ -124,37 +124,66 @@ pub struct Scanned {
     pub tracked_files_unlisted: Option<String>,
 }
 
-/// The `.safe-anything-ignore` files of the scanned tree. They only add to what `.gitignore`
-/// skips: a `!` line there cannot bring back a file `.gitignore` lists.
-#[derive(Default)]
-struct ExtraIgnore {
+/// Reads the ignore file `name` in `dir` only when it is a regular file of at most
+/// `MAX_BYTES`. A symlink (to `/dev/zero`, say) or a huge file is left out, as git leaves
+/// out a symlinked `.gitignore`, so a scanned tree cannot hang the scan or use up memory.
+fn ignore_file(dir: &Path, name: &str) -> Option<Gitignore> {
+    let file = dir.join(name);
+    let meta = std::fs::symlink_metadata(&file).ok()?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return None;
+    }
+    let mut builder = GitignoreBuilder::new(dir);
+    let _ = builder.add(&file);
+    builder.build().ok()
+}
+
+/// The ignore files named `name` in the scanned tree, read once per folder.
+struct IgnoreFiles {
+    name: &'static str,
     cache: Mutex<HashMap<PathBuf, Option<Arc<Gitignore>>>>,
 }
 
-impl ExtraIgnore {
+impl IgnoreFiles {
+    fn new(name: &'static str) -> Self {
+        IgnoreFiles {
+            name,
+            cache: Mutex::default(),
+        }
+    }
+
     fn in_dir(&self, dir: &Path) -> Option<Arc<Gitignore>> {
         self.cache
             .lock()
             .unwrap()
             .entry(dir.to_path_buf())
-            .or_insert_with(|| {
-                let file = dir.join(IGNORE_FILE);
-                if !file.is_file() {
-                    return None;
-                }
-                let mut builder = GitignoreBuilder::new(dir);
-                let _ = builder.add(&file);
-                builder.build().ok().map(Arc::new)
-            })
+            .or_insert_with(|| ignore_file(dir, self.name).map(Arc::new))
             .clone()
     }
 
-    /// Whether a `.safe-anything-ignore` in one of the `depth` folders above `path` lists it.
-    fn ignores(&self, path: &Path, depth: usize, is_dir: bool) -> bool {
+    /// Whether a file in one of the `depth` folders above `path` lists it. Used for
+    /// `.safe-anything-ignore`, which only adds to what `.gitignore` skips: a `!` line
+    /// there cannot bring back a file `.gitignore` lists.
+    fn any_ignores(&self, path: &Path, depth: usize, is_dir: bool) -> bool {
         path.ancestors().skip(1).take(depth).any(|dir| {
             self.in_dir(dir)
-                .is_some_and(|m| m.matched(path, is_dir).is_ignore())
+                .is_some_and(|m| m.matched_path_or_any_parents(path, is_dir).is_ignore())
         })
+    }
+
+    /// Whether `.gitignore` files skip `path`, as git reads them: the nearest file with a
+    /// matching line decides, so a `!` line in a deeper folder brings a file back.
+    fn git_ignores(&self, path: &Path, depth: usize, is_dir: bool) -> bool {
+        for dir in path.ancestors().skip(1).take(depth) {
+            if let Some(m) = self.in_dir(dir) {
+                match m.matched(path, is_dir) {
+                    ignore::Match::Ignore(_) => return true,
+                    ignore::Match::Whitelist(_) => return false,
+                    ignore::Match::None => {}
+                }
+            }
+        }
+        false
     }
 }
 
@@ -314,7 +343,10 @@ pub fn scan_files(root: &Path, include_tests: bool) -> Scanned {
             .to_string_lossy()
             .replace('\\', "/")
     };
-    let extra = Arc::new(ExtraIgnore::default());
+    let extra = Arc::new(IgnoreFiles::new(IGNORE_FILE));
+    // `.gitignore` files are read here rather than by the walker, which would follow a
+    // symlinked one and read it with no size limit.
+    let git = Arc::new(IgnoreFiles::new(".gitignore"));
     let listed = if single_file {
         Ok(HashSet::new())
     } else {
@@ -329,13 +361,17 @@ pub fn scan_files(root: &Path, include_tests: bool) -> Scanned {
         .parents(false)
         .git_exclude(false)
         .git_global(false)
-        .git_ignore(true)
+        .git_ignore(false)
         .require_git(false)
         .filter_entry({
             let extra = Arc::clone(&extra);
+            let git = Arc::clone(&git);
             move |e| {
                 let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-                !(is_dir && skipped_dir(e.path())) && !extra.ignores(e.path(), e.depth(), is_dir)
+                let (path, depth) = (e.path(), e.depth());
+                !(is_dir && skipped_dir(path))
+                    && !git.git_ignores(path, depth, is_dir)
+                    && !extra.any_ignores(path, depth, is_dir)
             }
         })
         .build_parallel()
@@ -375,7 +411,7 @@ pub fn scan_files(root: &Path, include_tests: bool) -> Scanned {
         let hidden_dir = Path::new(&rel)
             .parent()
             .is_some_and(|p| p.ancestors().any(skipped_dir));
-        if hidden_dir || extra.ignores(&path, rel.matches('/').count() + 1, false) {
+        if hidden_dir || extra.any_ignores(&path, rel.matches('/').count() + 1, false) {
             continue;
         }
         let meta = match std::fs::symlink_metadata(&path) {
@@ -410,8 +446,15 @@ pub fn scan_files(root: &Path, include_tests: bool) -> Scanned {
     // A binary bun.lockb next to a text bun.lock has already been migrated:
     // the text lockfile was read, so naming the old one would be misleading.
     scanned.lockfiles_binary.retain(|rel| {
-        let sibling = base.join(rel).with_file_name(deps::BUN_TEXT_LOCKFILE);
-        !sibling.exists()
+        let is_bun_binary = rel
+            .rsplit('/')
+            .next()
+            .is_some_and(|n| n.eq_ignore_ascii_case(deps::BUN_BINARY_LOCKFILE));
+        !is_bun_binary
+            || !base
+                .join(rel)
+                .with_file_name(deps::BUN_TEXT_LOCKFILE)
+                .exists()
     });
     scanned.packages.sort();
     scanned.packages.dedup();
@@ -515,5 +558,45 @@ mod tests {
             &mut found,
         );
         assert_eq!(found, [PathBuf::from(".")]);
+    }
+
+    #[test]
+    fn extra_ignore_directory_rule_matches_nested_leaf_file() {
+        let dir =
+            std::env::temp_dir().join(format!("safe-anything-extra-ignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("generated/sub")).unwrap();
+        std::fs::write(dir.join(IGNORE_FILE), "generated/\n").unwrap();
+        let leaf = dir.join("generated/sub/secret.js");
+        std::fs::write(&leaf, "const x = 1;\n").unwrap();
+
+        let extra = IgnoreFiles::new(IGNORE_FILE);
+        assert!(extra.any_ignores(&leaf, 3, false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sibling_bun_lock_only_suppresses_bun_lockb_not_other_binary_lockfiles() {
+        let dir =
+            std::env::temp_dir().join(format!("safe-anything-binary-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bun.lock"), "{}\n").unwrap();
+        std::fs::write(dir.join("bun.lockb"), b"\0binary-bun").unwrap();
+        std::fs::write(dir.join("package-lock.json"), b"\0corrupt-npm").unwrap();
+
+        let scanned = scan_files(&dir, false);
+        assert!(
+            !scanned.lockfiles_binary.iter().any(|p| p == "bun.lockb"),
+            "migrated bun.lockb should be suppressed when bun.lock exists"
+        );
+        assert!(
+            scanned
+                .lockfiles_binary
+                .iter()
+                .any(|p| p == "package-lock.json"),
+            "corrupt non-bun lockfile must remain reported in lockfiles_binary"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

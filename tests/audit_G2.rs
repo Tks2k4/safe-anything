@@ -205,6 +205,36 @@ fn mcp_scan_offline_is_not_an_error() {
 }
 
 #[test]
+fn mcp_started_offline_never_checks_dependencies_online() {
+    let dir = lockfile_dir();
+    let scan = |id: u32, arguments: Value| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "scan", "arguments": arguments}})
+            .to_string()
+            .into_bytes()
+    };
+    let (replies, code) = mcp(
+        dead_proxy(&mut cmd()).args(["mcp", "--offline"]),
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+                .to_string()
+                .into_bytes(),
+            scan(2, json!({"path": dir.path()})),
+            scan(3, json!({"path": dir.path(), "offline": false})),
+        ],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    let schema = &replies[0]["result"]["tools"][0]["inputSchema"]["properties"];
+    assert!(schema["offline"].is_null(), "{schema}");
+    for reply in &replies[1..] {
+        assert!(reply["result"]["isError"].is_null(), "{reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        let report: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(report["dependency_check"]["status"], "skipped", "{text}");
+    }
+}
+
+#[test]
 fn mcp_severity_typo_is_an_error_like_the_cli() {
     let dir = Tmp::new();
     let (replies, _) = mcp(
@@ -363,6 +393,41 @@ fn nested_safe_anything_ignore_and_gitignore_files_work() {
     dir.write("sub/.gitignore", "git.js\n");
     dir.write("sub/.safe-anything-ignore", "sa.js\n");
     assert_eq!(paths(dir.path(), &[]), ["sub/keep.js"]);
+}
+
+#[test]
+fn a_deeper_gitignore_can_bring_a_file_back() {
+    let dir = Tmp::new();
+    for f in ["a.js", "sub/keep.js", "sub/b.js"] {
+        dir.write(f, "eval(x)\n");
+    }
+    dir.write(".gitignore", "*.js\n");
+    dir.write("sub/.gitignore", "!keep.js\n");
+    assert_eq!(paths(dir.path(), &[]), ["sub/keep.js"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_gitignore_that_is_a_symlink_is_not_read() {
+    // A link to /dev/zero made the walker read without end until it ran out of memory.
+    let dir = Tmp::new();
+    dir.write("a.js", "eval(x)\n");
+    dir.write("sub/b.js", "eval(x)\n");
+    std::os::unix::fs::symlink("/dev/zero", dir.path().join(".gitignore")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", dir.path().join("sub/.gitignore")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", dir.path().join("sub/.safe-anything-ignore")).unwrap();
+    dir.write(".env", "TOKEN=x\n");
+    assert_eq!(paths(dir.path(), &[]), [".env", "a.js", "sub/b.js"]);
+}
+
+#[test]
+fn a_gitignore_too_large_to_read_is_not_called_missing_env() {
+    let dir = Tmp::new();
+    dir.write("a.js", "eval(x)\n");
+    dir.write(".env", "TOKEN=x\n");
+    let padding = "# padding line\n".repeat(150_000);
+    dir.write(".gitignore", format!(".env\n{padding}"));
+    assert_eq!(paths(dir.path(), &[]), ["a.js"]);
 }
 
 #[test]
@@ -715,6 +780,12 @@ mod unreadable {
             .map(|p| p.as_str().unwrap())
             .collect();
         assert_eq!(named, ["b.js", "secret_dir"]);
+        let incomplete = report["incomplete"].as_array().unwrap();
+        assert_eq!(incomplete.len(), 1, "{incomplete:?}");
+        assert!(
+            incomplete[0].as_str().unwrap().contains("b.js"),
+            "{incomplete:?}"
+        );
     }
 
     #[test]

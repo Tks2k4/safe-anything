@@ -39,3 +39,102 @@ resource "aws_db_instance" "private" {
   storage_encrypted   = true # was = false
   # publicly_accessible = true
 }
+resource "azurerm_storage_container" "public" {
+  name                  = "public"
+  container_access_type = "blob"
+}
+resource "azurerm_storage_container" "private" {
+  name                  = "private"
+  container_access_type = "private"
+}
+resource "aws_vpc_security_group_ingress_rule" "ssh" {
+  security_group_id = aws_security_group.web.id
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 22
+  to_port           = 22
+  ip_protocol       = "tcp"
+}
+resource "aws_vpc_security_group_ingress_rule" "ssh_v6" {
+  security_group_id = aws_security_group.web.id
+  cidr_ipv6         = "::/0"
+  from_port         = 22
+  to_port           = 22
+  ip_protocol       = "tcp"
+}
+resource "aws_vpc_security_group_ingress_rule" "office" {
+  security_group_id = aws_security_group.web.id
+  cidr_ipv4         = "203.0.113.0/24"
+  from_port         = 22
+  to_port           = 22
+  ip_protocol       = "tcp"
+}
+resource "aws_vpc_security_group_egress_rule" "all_out" {
+  security_group_id = aws_security_group.web.id
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "-1"
+}
+resource /* standalone, with a note */ "aws_vpc_security_group_ingress_rule" "commented" {
+  security_group_id = aws_security_group.web.id
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 22
+  to_port           = 22
+  ip_protocol       = "tcp"
+}
+resource "aws_vpc_security_group_ingress_rule" "conditional" {
+  security_group_id = aws_security_group.web.id
+  cidr_ipv4         = "0.0.0.0/0" == var.cidr ? "10.0.0.0/8" : var.cidr
+  from_port         = 22
+  to_port           = 22
+  ip_protocol       = "tcp"
+}
+resource "aws_security_group_rule" "all_out" {
+  type        = "egress"
+  cidr_blocks = ["0.0.0.0/0"]
+}
+resource "google_compute_firewall" "ssh" {
+  name          = "allow-ssh"
+  network       = "default"
+  source_ranges = ["0.0.0.0/0"]
+}
+resource "google_compute_firewall" "internal" {
+  name          = "allow-internal"
+  network       = "default"
+  source_ranges = ["10.0.0.0/8"]
+}
+resource "google_compute_firewall" "ipv6" {
+  name          = "allow-ipv6"
+  network       = "default"
+  source_ranges = ["10.0.0.0/8", "::/0"]
+}
+resource "google_compute_firewall" "commented" {
+  name    = "allow-off"
+  network = "default"
+  # source_ranges = ["0.0.0.0/0"]
+}
+resource "aws_s3_bucket_acl" "reports" {
+  acl = "authenticated-read"
+}
+resource "aws_s3_bucket_acl" "private" {
+  acl = "private"
+  # acl = "authenticated-read"
+}
+resource "google_storage_bucket_iam_member" "public" {
+  bucket = google_storage_bucket.site.name
+  role   = "roles/storage.objectViewer"
+  member = "allUsers"
+}
+resource "google_storage_bucket_iam_binding" "readers" {
+  bucket  = google_storage_bucket.site.name
+  role    = "roles/storage.objectViewer"
+  members = ["group:team@example.com", "allAuthenticatedUsers"]
+}
+resource "google_cloud_run_service_iam_member" "invoker" {
+  service = google_cloud_run_service.api.name
+  role    = "roles/run.invoker"
+  member  = "allUsers"
+}
+resource "google_storage_bucket_iam_binding" "filtered" {
+  bucket  = google_storage_bucket.site.name
+  role    = "roles/storage.objectViewer"
+  members = [for m in var.members : m if m != "allUsers" && m != "allAuthenticatedUsers"]
+}

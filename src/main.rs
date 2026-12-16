@@ -14,7 +14,8 @@ Examples:
   safe-anything . --sarif > results.sarif
   safe-anything . --write-baseline baseline.json
   safe-anything . --baseline baseline.json
-  safe-anything mcp    serve scan and list_rules to AI agents over MCP
+  safe-anything mcp              serve scan and list_rules to AI agents over MCP
+  safe-anything mcp --offline    the same, and no scan goes online for the dependency check
 
 To ignore a finding, put safe-anything:ignore in a comment on that line or the line above it
 (follow it with rule ids to silence only those), or list paths in .safe-anything-ignore.";
@@ -57,7 +58,7 @@ struct Cli {
     #[arg(long)]
     include_tests: bool,
     /// List every rule and exit
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["sarif", "sarif_file", "baseline", "write_baseline"])]
     list_rules: bool,
     /// Hide the findings recorded in this file by --write-baseline
     #[arg(long, value_name = "FILE")]
@@ -71,7 +72,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Serve `scan` and `list_rules` to AI agents over MCP (JSON-RPC on stdin and stdout)
-    Mcp,
+    Mcp {
+        /// Skip the dependency check (no network) in every scan, whatever the agent passes
+        #[arg(long)]
+        offline: bool,
+    },
 }
 
 /// The file `--write-baseline` writes and `--baseline` reads.
@@ -160,7 +165,8 @@ fn write_baseline(file: &Path, findings: &[Finding]) -> Result<(), String> {
         findings,
     })
     .unwrap();
-    write_atomic(file, &(json + "\n")).map_err(|e| format!("{}: {e}", file.display()))
+    write_atomic(file, &(json + "\n"))
+        .map_err(|e| format!("can't write the baseline {}: {e}", file.display()))
 }
 
 /// Where a write to `file` lands: the file itself, or, for a symbolic link, what it points to,
@@ -267,7 +273,14 @@ fn print_out(text: &str) -> std::io::Result<()> {
 
 /// Reads a `--write-baseline` file into a count per finding.
 fn load_baseline(file: &Path) -> Result<HashMap<Known, usize>, String> {
-    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let text = std::fs::read_to_string(file).map_err(|e| {
+        let hint = if e.kind() == std::io::ErrorKind::NotFound {
+            ". Write one first with --write-baseline"
+        } else {
+            ""
+        };
+        format!("can't read the baseline {}: {e}{hint}", file.display())
+    })?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let baseline: Baseline = serde_json::from_str(text)
         .ok()
@@ -359,8 +372,8 @@ fn sarif_prefix(root: &Path) -> String {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Some(Command::Mcp) = cli.command {
-        return match safe_anything::mcp::serve() {
+    if let Some(Command::Mcp { offline }) = cli.command {
+        return match safe_anything::mcp::serve(offline) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -368,8 +381,21 @@ fn main() -> ExitCode {
             }
         };
     }
+    let fail_on = match cli.fail_on.as_str() {
+        "never" => None,
+        s => match Severity::parse(s) {
+            Some(s) => Some(s),
+            None => {
+                eprintln!("error: unknown --fail-on `{s}` (low, medium, high, critical, never)");
+                return ExitCode::from(2);
+            }
+        },
+    };
     if cli.list_rules {
-        let rules = safe_anything::rules();
+        let rules: Vec<_> = safe_anything::rules()
+            .into_iter()
+            .filter(|rule| rule.severity >= cli.severity)
+            .collect();
         let mut text = String::new();
         if cli.json {
             text = serde_json::to_string_pretty(&rules).unwrap() + "\n";
@@ -392,16 +418,6 @@ fn main() -> ExitCode {
             }
         };
     }
-    let fail_on = match cli.fail_on.as_str() {
-        "never" => None,
-        s => match Severity::parse(s) {
-            Some(s) => Some(s),
-            None => {
-                eprintln!("error: unknown --fail-on `{s}` (low, medium, high, critical, never)");
-                return ExitCode::from(2);
-            }
-        },
-    };
     let mut baseline = match cli.baseline.as_deref().map(load_baseline).transpose() {
         Ok(b) => b,
         Err(e) => {
@@ -493,9 +509,25 @@ fn main() -> ExitCode {
     {
         format!("{sarif}\n")
     } else if cli.json {
-        serde_json::to_string_pretty(&report).unwrap() + "\n"
+        // The same `incomplete` list as MCP `scan`, only when the scan did not finish; the
+        // report's own fields keep their order.
+        #[derive(Serialize)]
+        struct JsonReport<'a> {
+            #[serde(flatten)]
+            report: &'a safe_anything::Report,
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            incomplete: &'a [String],
+        }
+        let json = JsonReport {
+            report: &report,
+            incomplete: &incomplete,
+        };
+        serde_json::to_string_pretty(&json).unwrap() + "\n"
     } else {
-        let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        let color = colors_enabled(
+            std::io::stdout().is_terminal(),
+            std::env::var_os("NO_COLOR").as_deref(),
+        );
         report::terminal(&report, &report::Style { color })
     };
     if let Err(e) = print_out(&text) {
@@ -524,6 +556,13 @@ fn main() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Colors are on only on a terminal, and only while `NO_COLOR` is unset or
+/// empty: the no-color.org convention is that a present, non-empty value
+/// turns them off, so an empty `NO_COLOR=` keeps them on.
+fn colors_enabled(is_terminal: bool, no_color: Option<&std::ffi::OsStr>) -> bool {
+    is_terminal && no_color.is_none_or(|value| value.is_empty())
 }
 
 #[cfg(test)]
@@ -693,11 +732,23 @@ mod tests {
     #[test]
     fn mcp_is_a_subcommand_and_a_path_still_parses() {
         let cli = Cli::try_parse_from(["safe-anything", "mcp"]).unwrap();
-        assert!(matches!(cli.command, Some(Command::Mcp)));
+        assert!(matches!(cli.command, Some(Command::Mcp { offline: false })));
+        let cli = Cli::try_parse_from(["safe-anything", "mcp", "--offline"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Mcp { offline: true })));
         let cli = Cli::try_parse_from(["safe-anything", "./mcp", "--offline"]).unwrap();
         assert!(cli.command.is_none() && cli.path == Path::new("./mcp"));
         let cli = Cli::try_parse_from(["safe-anything"]).unwrap();
         assert!(cli.command.is_none() && cli.path == Path::new("."));
+    }
+
+    #[test]
+    fn empty_no_color_keeps_colors_on() {
+        use std::ffi::OsStr;
+        assert!(!colors_enabled(false, None));
+        assert!(!colors_enabled(false, Some(OsStr::new(""))));
+        assert!(colors_enabled(true, None));
+        assert!(colors_enabled(true, Some(OsStr::new(""))));
+        assert!(!colors_enabled(true, Some(OsStr::new("1"))));
     }
 
     #[test]

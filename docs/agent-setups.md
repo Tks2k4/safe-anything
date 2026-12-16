@@ -9,13 +9,13 @@ decide what they may do are code, and safe-anything checks them like code.
 | --- | --- |
 | `.mcp.json`, `claude_desktop_config.json`, `.claude/settings*.json`, `CLAUDE.md`, `.claude/{commands,agents,skills,hooks}/` | Claude Code, Claude Desktop |
 | `.codex/config.toml` (its `[mcp_servers.*]` tables), `AGENTS.md` | Codex |
-| `.cursor/mcp.json`, `.cursor/rules/`, `.cursorrules` | Cursor |
-| `.vscode/mcp.json`, `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md` | VS Code, Copilot |
+| `.cursor/mcp.json`, `.cursor/rules/`, `.cursor/commands/`, `.cursorrules` | Cursor |
+| `.vscode/mcp.json`, `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.github/prompts/*.prompt.md`, `.github/agents/*.agent.md`, `.github/chatmodes/*.chatmode.md` | VS Code, Copilot |
 | `.gemini/settings.json`, `.gemini/commands/`, `GEMINI.md` | Gemini CLI |
-| `opencode.json`, `opencode.jsonc` | OpenCode |
-| `mcp_config.json`, `.windsurf/rules/`, `.windsurfrules` | Windsurf |
+| `opencode.json`, `opencode.jsonc`, `.opencode/{commands,agents}/` | OpenCode |
+| `mcp_config.json`, `.windsurf/rules/`, `.windsurf/workflows/`, `.windsurfrules` | Windsurf |
 | `cline_mcp_settings.json`, `.clinerules` (a file or a folder) | Cline |
-| `.roo/rules/` | Roo Code |
+| `.roo/rules/`, `.roo/commands/`, `.roo/rules-<mode>/` | Roo Code |
 | `.kiro/steering/` | Kiro |
 | `.zed/settings.json`, and `.config/zed/settings.json` when you scan your home folder (`context_servers`) | Zed |
 | any `SKILL.md`, `.agents/skills/`, `.hermes/skills/` | skills |

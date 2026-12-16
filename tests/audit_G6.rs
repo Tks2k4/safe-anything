@@ -287,6 +287,22 @@ fn a6_8_large_files_are_judged_in_one_pass() {
 }
 
 #[test]
+fn host_settings_quoted_in_a_long_line_are_judged_in_one_pass() {
+    let yaml = format!(
+        "services:\n  a:\n    command: \"{}\"\n    network_mode: host\n",
+        "{pid: host} ".repeat(30_000)
+    );
+    let start = Instant::now();
+    let found = scan(&[("docker-compose.yml", &yaml)]);
+    assert_eq!(only(&found, "k8s-host-access"), ["docker-compose.yml:4"]);
+    assert!(
+        start.elapsed().as_secs() < 10,
+        "scan took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
 fn a6_9_terraform_open_ingress_reads_the_hcl_around_the_key() {
     let tf = concat!(
         "resource \"aws_security_group\" \"a\" {\n",
@@ -334,6 +350,59 @@ fn a6_10_commented_out_tls_versions_are_not_reported() {
         "# ssl_protocols TLSv1 TLSv1.1;\n#SSLProtocol all -SSLv3\nSSLProtocol all -SSLv3 -TLSv1 -TLSv1.1\n  # ssl_protocols SSLv3;\nssl_protocols TLSv1 TLSv1.1;\n",
     )]);
     assert_eq!(only(&found, "weak-tls-version"), ["site.conf:5"]);
+}
+
+#[test]
+fn a6_10_a_plain_sslprotocol_all_is_reported() {
+    let found = scan(&[(
+        "ssl.conf",
+        concat!(
+            "SSLProtocol all\n",
+            "SSLProtocol +all\n",
+            "SSLProtocol \"all\"\n",
+            "SSLProtocol all -SSLv3\n",
+            "SSLProtocol -all +TLSv1.2 +TLSv1.3\n",
+            "SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1\n",
+            "# SSLProtocol all\n",
+            "SSLProxyProtocol all -SSLv3\n",
+            "SSLProxyProtocol -all +TLSv1.2 +TLSv1.3\n",
+            "# SSLProxyProtocol all\n",
+        ),
+    )]);
+    assert_eq!(
+        only(&found, "weak-tls-version"),
+        [
+            "ssl.conf:1",
+            "ssl.conf:2",
+            "ssl.conf:3",
+            "ssl.conf:4",
+            "ssl.conf:8"
+        ]
+    );
+}
+
+#[test]
+fn a6_12_nginx_image_templates_are_read_like_conf_files() {
+    let conf = concat!(
+        "server {\n",
+        "    listen 443 ssl;\n",
+        "    server_name ${NGINX_HOST};\n",
+        "    ssl_protocols TLSv1 TLSv1.1 TLSv1.2;\n",
+        "    location /files { autoindex on; }\n",
+        "}\n",
+    );
+    let found = scan(&[
+        ("templates/default.conf.template", conf),
+        ("templates/email.html.template", conf),
+    ]);
+    assert_eq!(
+        only(&found, "weak-tls-version"),
+        ["templates/default.conf.template:4"]
+    );
+    assert_eq!(
+        only(&found, "nginx-autoindex"),
+        ["templates/default.conf.template:5"]
+    );
 }
 
 #[test]
@@ -412,6 +481,10 @@ fn a6_13_dockerfile_names_and_secret_env_forms() {
         "    SECRET_KEY=abc\n",
         "ENV EMPTY_TOKEN=\"\"\n",
         "ENV QUOTED_TOKEN=\"$QUOTED_TOKEN\"\n",
+        "ENV DB_PASS=hunter2hunter2\n",
+        "ENV ADMIN_PWD hunter2hunter2\n",
+        "ENV PASSENGER_APP_ENV=production\n",
+        "ENV DB_PASS=$DB_PASS\n",
     );
     let found = scan(&[
         ("Dockerfile", docker),
@@ -422,7 +495,13 @@ fn a6_13_dockerfile_names_and_secret_env_forms() {
     ]);
     assert_eq!(
         only(&found, "docker-secret-env"),
-        ["Dockerfile:4", "Dockerfile:6", "Dockerfile:7"]
+        [
+            "Dockerfile:4",
+            "Dockerfile:6",
+            "Dockerfile:7",
+            "Dockerfile:11",
+            "Dockerfile:12"
+        ]
     );
     assert_eq!(
         only(&found, "docker-unpinned-image"),

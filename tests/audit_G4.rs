@@ -423,7 +423,47 @@ fn mobile_gaps_are_detected() {
         ),
         (
             "A.kt",
+            "file.setReadable(true, false)\n",
+            "mobile.world-readable",
+        ),
+        (
+            "A.kt",
+            "file.setWritable( true ,false )\n",
+            "mobile.world-readable",
+        ),
+        (
+            "A.kt",
+            "file.setExecutable(true,\tfalse)\n",
+            "mobile.world-readable",
+        ),
+        (
+            "A.java",
+            "f.setReadable(true, false);\n",
+            "mobile.world-readable",
+        ),
+        (
+            "A.java",
+            "f.setWritable(true, false);\n",
+            "mobile.world-readable",
+        ),
+        (
+            "A.java",
+            "f.setExecutable(true, false);\n",
+            "mobile.world-readable",
+        ),
+        (
+            "A.kt",
             "webView.settings.allowFileAccessFromFileURLs = true\n",
+            "mobile.webview-file-access",
+        ),
+        (
+            "Viewer.tsx",
+            "<WebView allowUniversalAccessFromFileURLs={true} />\n",
+            "mobile.webview-file-access",
+        ),
+        (
+            "Viewer.tsx",
+            "<WebView\n  allowFileAccessFromFileURLs\n/>\n",
             "mobile.webview-file-access",
         ),
         (
@@ -467,6 +507,61 @@ fn mobile_gaps_are_detected() {
             "mobile.ios-ats-disabled",
         ),
         (
+            "app.json",
+            "{\"expo\":{\"ios\":{\"infoPlist\":{\"NSAppTransportSecurity\":{\n\"NSAllowsArbitraryLoads\": true}}}}}\n",
+            "mobile.ios-ats-disabled",
+        ),
+        (
+            "app.config.js",
+            "export default { ios: { infoPlist: { NSAppTransportSecurity: { NSAllowsArbitraryLoadsInWebContent: true } } } };\n",
+            "mobile.ios-ats-disabled",
+        ),
+        (
+            "app.config.ts",
+            "const c = { ios: { infoPlist: { NSAppTransportSecurity: { 'NSAllowsArbitraryLoadsForMedia': true } } } };\n",
+            "mobile.ios-ats-disabled",
+        ),
+        (
+            "app.json",
+            "{\"expo\":{\"plugins\":[[\"expo-build-properties\",{\"android\":{\"usesCleartextTraffic\": true}}]]}}\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.ts",
+            "const c = { plugins: [['expo-build-properties', { android: { usesCleartextTraffic: true } }]] };\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.json",
+            "{\"expo\":{\"plugins\":[[\"expo-build-properties\",{\"android\":{\"usesCleartextTraffic\":\ntrue}}]]}}\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.ts",
+            "const c = { android: { usesCleartextTraffic\n: true } };\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.js",
+            "export default { android: { /* note */ usesCleartextTraffic: /* enabled */ true } };\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.js",
+            "export default { android: { usesCleartextTraffic /* on */ : // yes\n true } };\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.js",
+            "const re = /`/g;\nexport default { android: { usesCleartextTraffic: true } };\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.js",
+            "export default { android: { /* usesCleartextTraffic */ usesCleartextTraffic: true } };\n",
+            "mobile.android-cleartext",
+        ),
+        (
             "res/xml/config.xml",
             "<base-config cleartextTrafficPermitted=\"true\"/>\n",
             "mobile.android-cleartext",
@@ -475,6 +570,16 @@ fn mobile_gaps_are_detected() {
             "res/xml/netsec.xml",
             "<base-config cleartextTrafficPermitted='true'/>\n",
             "mobile.android-cleartext",
+        ),
+        (
+            "build.gradle",
+            "android {\n    buildTypes {\n        release {\n            debuggable true\n        }\n    }\n}\n",
+            "mobile.android-debuggable",
+        ),
+        (
+            "build.gradle.kts",
+            "android {\n    buildTypes {\n        getByName(\"release\") {\n            isDebuggable = true\n        }\n    }\n}\n",
+            "mobile.android-debuggable",
         ),
     ];
     for (name, src, rule) in cases {
@@ -510,6 +615,101 @@ fn mobile_false_positive_guards() {
             "Info.plist",
             "<key>NSAllowsArbitraryLoads</key>\n<false/>\n",
             "mobile.ios-ats-disabled",
+        ),
+        (
+            "Viewer.kt",
+            "webView.settings.javaScriptEnabled = true // allowFileAccessFromFileURLs stays off\n",
+            "mobile.webview-file-access",
+        ),
+        (
+            "Viewer.kt",
+            "val fileAccess = webView.settings.allowFileAccessFromFileURLs\n",
+            "mobile.webview-file-access",
+        ),
+        (
+            "A.kt",
+            "file.setReadable(true)\nfile.setReadable(true, true)\nfile.setWritable(false, false)\nfile.setExecutable(true)\n",
+            "mobile.world-readable",
+        ),
+        (
+            "A.java",
+            "// f.setReadable(true, false);\n/* f.setWritable(true, false); */\nLog.d(TAG, \"setExecutable(true, false)\");\n",
+            "mobile.world-readable",
+        ),
+        (
+            "A.kt",
+            "// file.setReadable(true, false)\nLog.d(TAG, \"setWritable(true, false)\")\n",
+            "mobile.world-readable",
+        ),
+        (
+            "Viewer.kt",
+            "Log.d(TAG, \"allowUniversalAccessFromFileURLs is off\")\n",
+            "mobile.webview-file-access",
+        ),
+        (
+            "app.json",
+            "{\"expo\":{\"ios\":{\"infoPlist\":{\"NSAppTransportSecurity\":{\n\"NSAllowsArbitraryLoads\": false}}}}}\n",
+            "mobile.ios-ats-disabled",
+        ),
+        (
+            "app.config.js",
+            "export default { ios: { infoPlist: { NSAppTransportSecurity: { NSAllowsArbitraryLoads: false } } } };\n",
+            "mobile.ios-ats-disabled",
+        ),
+        (
+            "app.config.js",
+            "// NSAllowsArbitraryLoads: true\nexport default {};\n",
+            "mobile.ios-ats-disabled",
+        ),
+        (
+            "app.json",
+            "{\"expo\":{\"plugins\":[[\"expo-build-properties\",{\"android\":{\"usesCleartextTraffic\": false}}]]}}\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.js",
+            "// usesCleartextTraffic: true\nexport default {};\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.js",
+            "const note = \"usesCleartextTraffic: true\";\nexport default {};\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.json",
+            "{\"expo\":{\"description\":\"Example, usesCleartextTraffic: true\"}}\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.js",
+            "export default {}; // { usesCleartextTraffic: true }\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.js",
+            "/*\n{ usesCleartextTraffic: true }\n*/\nexport default {};\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.js",
+            "const re = /{ usesCleartextTraffic: true }/;\nexport default {};\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "app.config.js",
+            "const half = total / count / 2;\nexport default { android: { usesCleartextTraffic: false } };\n",
+            "mobile.android-cleartext",
+        ),
+        (
+            "build.gradle",
+            "android {\n    buildTypes {\n        debug {\n            debuggable true\n        }\n    }\n}\n",
+            "mobile.android-debuggable",
+        ),
+        (
+            "build.gradle.kts",
+            "android {\n    buildTypes {\n        getByName(\"debug\") {\n            isDebuggable = true\n        }\n    }\n}\n",
+            "mobile.android-debuggable",
         ),
     ] {
         let s = scan(&[(name, src)]);

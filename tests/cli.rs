@@ -36,6 +36,10 @@ fn json_output_lists_every_finding_and_fails_on_high() {
         assert!(!first[key].is_null(), "finding has {key}");
     }
     assert_eq!(report["dependency_check"]["status"], "skipped");
+    assert!(
+        report.get("incomplete").is_none(),
+        "a finished scan has no incomplete list"
+    );
     assert_eq!(code, 1);
 }
 
@@ -77,10 +81,10 @@ fn severity_filter_keeps_exactly_the_findings_at_or_above_it() {
     let all = findings(&[&fixture("config"), "--offline", "--json"]);
     assert_eq!(
         LEVELS.map(|l| count_at(&all, l)),
-        [4, 57, 16, 0],
+        [10, 70, 98, 0],
         "findings per level in the config fixture"
     );
-    assert_eq!(all.len(), 77);
+    assert_eq!(all.len(), 178);
     let code = findings(&[&fixture("code"), "--offline", "--json"]);
     assert!(
         count_at(&code, "critical") > 0,
@@ -107,7 +111,7 @@ fn severity_filter_keeps_exactly_the_findings_at_or_above_it() {
         "--severity",
         "high",
     ]);
-    assert_eq!(high.len(), 16);
+    assert_eq!(high.len(), 98);
     assert!(high.iter().all(|f| f["severity"] == "high"));
     let medium = findings(&[
         &fixture("config"),
@@ -122,7 +126,7 @@ fn severity_filter_keeps_exactly_the_findings_at_or_above_it() {
             count_at(&medium, "high"),
             medium.len()
         ),
-        (57, 16, 73)
+        (70, 98, 168)
     );
     let critical = findings(&[
         &fixture("config"),
@@ -262,6 +266,59 @@ fn every_rule_has_a_cwe_and_a_reference() {
         );
         assert!(r["fix"].as_str().is_some_and(|f| !f.is_empty()), "{r}");
     }
+}
+
+#[test]
+fn list_rules_rejects_report_output_flags() {
+    let tmp = common::TempDir::new("list-rules-conflict");
+    let file = tmp.path().join("rules.sarif");
+    let file_arg = file.to_str().unwrap();
+    for args in [
+        vec!["--list-rules", "--sarif"],
+        vec!["--list-rules", "--sarif-file", file_arg],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_safe-anything"))
+            .args(&args)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: exit code: {error}");
+        assert!(error.contains("cannot be used with"), "{args:?}: {error}");
+    }
+    assert!(!file.exists(), "--list-rules wrote {}", file.display());
+}
+
+#[test]
+fn list_rules_rejects_an_unknown_fail_on_value() {
+    let out = Command::new(env!("CARGO_BIN_EXE_safe-anything"))
+        .args(["--list-rules", "--fail-on", "bogus"])
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(stdout, "", "stdout must stay empty: {stdout}");
+    assert!(error.contains("unknown --fail-on"), "{error}");
+    // A valid value still lists the rules and exits 0.
+    let (code, rules) = run(&["--list-rules", "--fail-on", "never"]);
+    assert_eq!(code, 0);
+    assert!(rules.contains("code.debug-enabled"), "{rules}");
+}
+
+#[test]
+fn list_rules_respects_severity_in_json() {
+    let (_, out) = run(&["--list-rules", "--json", "--severity", "high"]);
+    let rules: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+    let rules = rules.as_array().unwrap();
+
+    assert!(!rules.is_empty());
+    assert!(
+        rules
+            .iter()
+            .all(|rule| matches!(rule["severity"].as_str(), Some("high" | "critical")))
+    );
 }
 
 #[test]
@@ -553,6 +610,44 @@ fn baseline_hides_known_findings_only() {
     assert_eq!(scan(&with_baseline).0, 2);
     std::fs::remove_file(&baseline).unwrap();
     assert_eq!(scan(&with_baseline).0, 2);
+}
+
+#[test]
+fn missing_baseline_names_the_baseline_and_the_action() {
+    let tmp = common::TempDir::new("baseline-missing");
+    let dir = tmp.path().to_path_buf();
+    std::fs::write(dir.join("a.py"), "x = 1\n").unwrap();
+    let bin = env!("CARGO_BIN_EXE_safe-anything");
+
+    let missing = dir.join(".safe-anything-baseline.json");
+    let read = Command::new(bin)
+        .arg(&dir)
+        .arg("--offline")
+        .arg("--baseline")
+        .arg(&missing)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&read.stderr);
+    assert_eq!(read.status.code(), Some(2), "{err}");
+    let read_msg = format!("error: can't read the baseline {}: ", missing.display());
+    assert!(err.contains(&read_msg), "{err}");
+    assert!(
+        err.contains("Write one first with --write-baseline"),
+        "{err}"
+    );
+
+    let target = dir.join("ci").join("baseline.json");
+    let write = Command::new(bin)
+        .arg(&dir)
+        .arg("--offline")
+        .arg("--write-baseline")
+        .arg(&target)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&write.stderr);
+    assert_eq!(write.status.code(), Some(2), "{err}");
+    let write_msg = format!("error: can't write the baseline {}: ", target.display());
+    assert!(err.contains(&write_msg), "{err}");
 }
 
 #[test]
